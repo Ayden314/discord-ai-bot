@@ -1,7 +1,6 @@
 import os
 import json
 import discord
-from discord import app_commands
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
@@ -93,44 +92,22 @@ def apply_style(style_key: str) -> str:
     return STYLE_PRESETS[current_style_key][0]
 
 
-class AIBot(discord.Client):
-    def __init__(self):
-        intents = discord.Intents.default()
-        intents.message_content = True
-        super().__init__(intents=intents)
-        self.tree = app_commands.CommandTree(self)
-
-    async def setup_hook(self):
-        await self.tree.sync()
-
-
-bot = AIBot()
-
-
-@bot.tree.command(name="style", description="Switch the bot's response style preset")
-@app_commands.choices(
-    preset=[
-        app_commands.Choice(name="Default", value="default"),
-        app_commands.Choice(name="Human", value="human"),
-        app_commands.Choice(name="Short creative", value="short_creative"),
-        app_commands.Choice(name="Long creative", value="long_creative"),
-        app_commands.Choice(name="Intelligent", value="intelligent"),
-        app_commands.Choice(name="Balanced", value="balanced"),
-        app_commands.Choice(name="Unrestricted", value="unrestricted"),
-        app_commands.Choice(name="Custom (uses persona.txt)", value="custom"),
-    ]
-)
-async def style_command(interaction: discord.Interaction, preset: app_commands.Choice[str]):
-    label = apply_style(preset.value)
-    await interaction.response.send_message(f"Response style switched to **{label}**.", ephemeral=True)
+def format_message_text(message: discord.Message) -> str:
+    """Strip the bot's own mention and replace other <@user_id> tags with @DisplayName."""
+    text = message.content
+    if bot.user:
+        text = text.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "")
+    for user in message.mentions:
+        if user == bot.user:
+            continue
+        text = text.replace(f"<@{user.id}>", f"@{user.display_name}")
+        text = text.replace(f"<@!{user.id}>", f"@{user.display_name}")
+    return text.strip()
 
 
-@bot.tree.command(name="clank", description="Clank the bot to wipe channel memory and reload persona.txt")
-async def clank_command(interaction: discord.Interaction):
-    channel_id = interaction.channel_id
-    channel_history.pop(channel_id, None)
-    cleared_channels.add(channel_id)
-    await interaction.response.send_message("*Clank!* Memory wiped and persona reloaded.", ephemeral=True)
+intents = discord.Intents.default()
+intents.message_content = True
+bot = discord.Client(intents=intents)
 
 
 async def get_replied_message(message: discord.Message) -> discord.Message | None:
@@ -165,7 +142,7 @@ async def build_initial_history(channel: discord.abc.Messageable, current_msg_id
         if msg.author == bot.user:
             messages.append({"role": "assistant", "content": msg.content})
         else:
-            cleaned = msg.content.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "").strip()
+            cleaned = format_message_text(msg)
             if cleaned:
                 messages.append({"role": "user", "content": f"{msg.author.display_name}: {cleaned}"})
 
@@ -210,13 +187,11 @@ async def on_message(message: discord.Message):
     if not (is_dm or is_mentioned or is_reply_to_bot):
         return
 
-    clean_text = message.content.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "").strip()
-    if not clean_text:
-        clean_text = "Hello!"
+    clean_text = format_message_text(message) or "Hello!"
 
     if replied_msg and replied_msg.content:
-        quoted = replied_msg.content.strip()[:300]
-        user_entry = f'{message.author.display_name} (replying to "{quoted}"): {clean_text}'
+        quoted = format_message_text(replied_msg)[:300]
+        user_entry = f'{message.author.display_name} (replying to {replied_msg.author.display_name}: "{quoted}"): {clean_text}'
     else:
         user_entry = f"{message.author.display_name}: {clean_text}"
 
