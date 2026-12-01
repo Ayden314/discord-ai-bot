@@ -14,5 +14,5 @@ DISCORD_TOKEN=your_discord_bot_token
 LLM_API_KEY=your_api_key
 
 # Optional
-LLM_BASE_URL=[https://api.groq.com/openai/v1]
+LLM_BASE_URL=https://api.groq.com/openai/v1
 LLM_MODEL=openai/gpt-oss-120b
