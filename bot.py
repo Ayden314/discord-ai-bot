@@ -1,21 +1,21 @@
 import os
+import re
 import json
 import discord
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
 load_dotenv()
+
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 LLM_API_KEY = os.getenv("LLM_API_KEY")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+ENV_BOT_NAME = os.getenv("BOT_NAME", "").strip()
 
-ai_client = AsyncOpenAI(
-    api_key=LLM_API_KEY,
-    base_url=LLM_BASE_URL,
-)
+STATE_FILE = "state.json"
 
-STYLE_PRESETS: dict[str, tuple[str, str, int]] = {
+STYLES = {
     "default": ("Default", "Keep replies natural and moderately concise.", 1024),
     "human": ("Human", "Write like a real person texting in Discord—natural, casual, no stiff AI phrasing.", 1024),
     "short_creative": ("Short creative", "Keep replies brief and punchy while staying expressive and imaginative.", 512),
@@ -26,82 +26,110 @@ STYLE_PRESETS: dict[str, tuple[str, str, int]] = {
     "custom": ("Custom", "", 1024),
 }
 
-STATE_FILE = "state.json"
+client = AsyncOpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL)
 
-
-def load_saved_style() -> str:
-    """Load the persisted style from state.json, falling back to .env or 'default'."""
-    if os.path.exists(STATE_FILE):
-        try:
-            with open(STATE_FILE, "r", encoding="utf-8") as f:
-                saved = json.load(f).get("style", "").lower()
-                if saved in STYLE_PRESETS:
-                    return saved
-        except (json.JSONDecodeError, OSError):
-            pass
-    env_style = os.getenv("RESPONSE_STYLE", "default").lower()
-    return env_style if env_style in STYLE_PRESETS else "default"
-
-
-def save_style(style_key: str) -> None:
-    """Persist the active style preset to state.json."""
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"style": style_key}, f)
-
-
-current_style_key = load_saved_style()
-
-channel_history: dict[int, list[dict]] = {}
+history_by_channel: dict[int, list[dict]] = {}
 cleared_channels: set[int] = set()
 
 
-def load_system_prompt(style_key: str = "default") -> str:
-    """Build the system prompt from persona.txt (or persona.example.txt) + active style preset."""
-    persona_file = "persona.txt" if os.path.exists("persona.txt") else "persona.example.txt"
-    if os.path.exists(persona_file):
-        with open(persona_file, "r", encoding="utf-8") as f:
-            sheet = f.read().strip()
-        base = (
-            "You are roleplaying the character defined below. Stay consistently in character without breaking the fourth wall.\n\n"
-            f"{sheet}"
+def load_state() -> tuple[str, bool]:
+    env_style = os.getenv("RESPONSE_STYLE", "default").lower()
+    style = env_style if env_style in STYLES else "default"
+    name_on = True
+
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            saved_style = str(data.get("style", "")).lower()
+            if saved_style in STYLES:
+                style = saved_style
+            if isinstance(data.get("name_trigger"), bool):
+                name_on = data["name_trigger"]
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    return style, name_on
+
+
+def save_state() -> None:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump({"style": current_style, "name_trigger": name_trigger_on}, f)
+
+
+def get_persona_file() -> str | None:
+    if os.path.exists("persona.txt"):
+        return "persona.txt"
+    if os.path.exists("persona.example.txt"):
+        return "persona.example.txt"
+    return None
+
+
+def get_bot_name() -> str:
+    path = get_persona_file()
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+            for line in content.splitlines():
+                clean = line.strip().lstrip("#").strip()
+                m = re.match(r"^\*{0,2}name\*{0,2}\s*:\s*(.+)$", clean, re.IGNORECASE)
+                if m:
+                    name = m.group(1).strip().strip("*").split(",")[0].split("(")[0].strip(" .!?\"'")
+                    if name:
+                        return name
+        except OSError:
+            pass
+    return ENV_BOT_NAME.strip(" .!?\"'")
+
+
+def build_system_prompt(style_key: str) -> str:
+    path = get_persona_file()
+    if path:
+        with open(path, "r", encoding="utf-8") as f:
+            persona = f.read().strip()
+        prompt = (
+            "You are roleplaying the character defined below. "
+            "Stay consistently in character without breaking the fourth wall.\n\n"
+            f"{persona}"
         )
     else:
-        base = "You are a polite, helpful AI assistant."
+        prompt = "You are a polite, helpful AI assistant."
 
-    _, style_instruction, _ = STYLE_PRESETS.get(style_key, STYLE_PRESETS["default"])
-    style_block = f"\n\nActive Response Style Override: {style_instruction}" if style_instruction else ""
+    _, style_note, _ = STYLES.get(style_key, STYLES["default"])
+    if style_note:
+        prompt += f"\n\nActive Response Style Override: {style_note}"
 
-    guardrail = (
+    prompt += (
         "\n\nIf you do not see the context or details someone is referring to in the conversation history, "
         "honestly say you don't have that context—never guess, make up details, or use bracketed placeholders."
     )
-    return base + style_block + guardrail
+    return prompt
 
 
-def apply_style(style_key: str) -> str:
-    """Update the active style preset, persist it to disk, and refresh cached channels."""
-    global current_style_key
-    current_style_key = style_key
-    save_style(style_key)
-    new_prompt = load_system_prompt(current_style_key)
-
-    for history in channel_history.values():
-        if history and history[0]["role"] == "system":
-            history[0]["content"] = new_prompt
-
-    return STYLE_PRESETS[current_style_key][0]
+current_style, name_trigger_on = load_state()
+bot_name = get_bot_name()
 
 
-def format_message_text(message: discord.Message) -> str:
-    """Strip the bot's own mention and replace other <@user_id> tags with @DisplayName."""
-    text = message.content
+def set_style(style_key: str) -> str:
+    global current_style
+    current_style = style_key
+    save_state()
+    updated_prompt = build_system_prompt(current_style)
+    for msgs in history_by_channel.values():
+        if msgs and msgs[0]["role"] == "system":
+            msgs[0]["content"] = updated_prompt
+    return STYLES[current_style][0]
+
+
+def format_text(msg: discord.Message) -> str:
+    text = msg.content
     if bot.user:
         text = text.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "")
-    for user in message.mentions:
-        if user == bot.user:
-            continue
-        text = text.replace(f"<@{user.id}>", f"@{user.display_name}")
-        text = text.replace(f"<@!{user.id}>", f"@{user.display_name}")
+    for user in msg.mentions:
+        if user != bot.user:
+            text = text.replace(f"<@{user.id}>", f"@{user.display_name}")
+            text = text.replace(f"<@!{user.id}>", f"@{user.display_name}")
     return text.strip()
 
 
@@ -110,120 +138,140 @@ intents.message_content = True
 bot = discord.Client(intents=intents)
 
 
-async def get_replied_message(message: discord.Message) -> discord.Message | None:
-    """Resolve the parent message if the user used Discord's Reply feature."""
-    if not message.reference or not message.reference.message_id:
+async def get_reply_target(msg: discord.Message) -> discord.Message | None:
+    if not msg.reference or not msg.reference.message_id:
         return None
-    if isinstance(message.reference.resolved, discord.Message):
-        return message.reference.resolved
+    if isinstance(msg.reference.resolved, discord.Message):
+        return msg.reference.resolved
     try:
-        return await message.channel.fetch_message(message.reference.message_id)
+        return await msg.channel.fetch_message(msg.reference.message_id)
     except (discord.NotFound, discord.Forbidden, discord.HTTPException):
         return None
 
 
-async def build_initial_history(channel: discord.abc.Messageable, current_msg_id: int) -> list[dict]:
-    """Backfill the last 10 messages from Discord if this channel isn't cached in RAM yet."""
-    messages = [{"role": "system", "content": load_system_prompt(current_style_key)}]
+async def load_channel_history(channel: discord.abc.Messageable, skip_msg_id: int) -> list[dict]:
+    msgs = [{"role": "system", "content": build_system_prompt(current_style)}]
     if channel.id in cleared_channels:
         cleared_channels.discard(channel.id)
-        return messages
+        return msgs
 
-    past_msgs = []
+    recent = []
     try:
-        async for msg in channel.history(limit=11):
-            if msg.id == current_msg_id or not msg.content:
-                continue
-            past_msgs.append(msg)
+        async for m in channel.history(limit=11):
+            if m.id != skip_msg_id and m.content:
+                recent.append(m)
     except (discord.Forbidden, discord.HTTPException):
-        return messages
+        return msgs
 
-    for msg in reversed(past_msgs[-10:]):
-        if msg.author == bot.user:
-            messages.append({"role": "assistant", "content": msg.content})
+    for m in reversed(recent[-10:]):
+        if m.author == bot.user:
+            msgs.append({"role": "assistant", "content": m.content})
         else:
-            cleaned = format_message_text(msg)
+            cleaned = format_text(m)
             if cleaned:
-                messages.append({"role": "user", "content": f"{msg.author.display_name}: {cleaned}"})
+                msgs.append({"role": "user", "content": f"{m.author.display_name}: {cleaned}"})
 
-    return messages
+    return msgs
 
 
 @bot.event
 async def on_ready():
-    print(f"Logged in as {bot.user} (ID: {bot.user.id}) | Style: {current_style_key}")
+    status = f"on ({bot_name})" if (name_trigger_on and bot_name) else "off"
+    print(f"Logged in as {bot.user} (ID: {bot.user.id}) | Style: {current_style} | Name trigger: {status}")
 
 
 @bot.event
 async def on_message(message: discord.Message):
+    global name_trigger_on, bot_name
+
     if message.author == bot.user:
         return
 
-    raw_lower = message.content.strip().lower()
+    lower = message.content.strip().lower()
 
-    if raw_lower.startswith("!style"):
+    if lower.startswith("!style"):
         parts = message.content.strip().split(maxsplit=1)
-        if len(parts) < 2 or parts[1].lower() not in STYLE_PRESETS:
-            options = ", ".join(f"`{k}`" for k in STYLE_PRESETS)
-            await message.reply(f"Current style: `{current_style_key}`\nAvailable styles: {options}")
+        if len(parts) < 2 or parts[1].lower() not in STYLES:
+            names = ", ".join(f"`{k}`" for k in STYLES)
+            await message.reply(f"Current style: `{current_style}`\nAvailable: {names}")
             return
-
-        label = apply_style(parts[1].lower())
+        label = set_style(parts[1].lower())
         await message.reply(f"Response style switched to **{label}**.")
         return
 
-    if raw_lower == "!clank":
+    if lower.startswith("!nameresponse") or lower.startswith("!name response"):
+        bot_name = get_bot_name()
+        arg = lower.removeprefix("!nameresponse").removeprefix("!name response").strip()
+        if not arg:
+            name_trigger_on = not name_trigger_on
+        elif arg in ("on", "true", "enable", "enabled"):
+            name_trigger_on = True
+        elif arg in ("off", "false", "disable", "disabled"):
+            name_trigger_on = False
+        else:
+            state = "ON" if name_trigger_on else "OFF"
+            await message.reply(f"Name response (`{bot_name or 'unset'}`) is **{state}**.")
+            return
+        save_state()
+        state = "ON" if name_trigger_on else "OFF"
+        await message.reply(f"Name response (`{bot_name or 'unset'}`) is now **{state}**.")
+        return
+
+    if lower == "!clank":
         channel_id = message.channel.id
-        channel_history.pop(channel_id, None)
+        history_by_channel.pop(channel_id, None)
         cleared_channels.add(channel_id)
+        bot_name = get_bot_name()
         await message.reply("*Clank!* Memory wiped and persona reloaded.")
         return
 
     is_dm = isinstance(message.channel, discord.DMChannel)
-    is_mentioned = bot.user in message.mentions
-    replied_msg = await get_replied_message(message)
-    is_reply_to_bot = replied_msg is not None and replied_msg.author == bot.user
+    is_pinged = bot.user in message.mentions
+    is_named = bool(
+        name_trigger_on
+        and bot_name
+        and re.search(rf"\b{re.escape(bot_name)}\b", message.content, re.IGNORECASE)
+    )
+    replied = await get_reply_target(message)
+    is_reply = replied is not None and replied.author == bot.user
 
-    if not (is_dm or is_mentioned or is_reply_to_bot):
+    if not (is_dm or is_pinged or is_named or is_reply):
         return
 
-    clean_text = format_message_text(message) or "Hello!"
-
-    if replied_msg and replied_msg.content:
-        quoted = format_message_text(replied_msg)[:300]
-        user_entry = f'{message.author.display_name} (replying to {replied_msg.author.display_name}: "{quoted}"): {clean_text}'
+    text = format_text(message) or "Hello!"
+    if replied and replied.content:
+        quote = format_text(replied)[:300]
+        entry = f'{message.author.display_name} (replying to {replied.author.display_name}: "{quote}"): {text}'
     else:
-        user_entry = f"{message.author.display_name}: {clean_text}"
+        entry = f"{message.author.display_name}: {text}"
 
     channel_id = message.channel.id
-    if channel_id not in channel_history:
-        channel_history[channel_id] = await build_initial_history(message.channel, message.id)
+    if channel_id not in history_by_channel:
+        history_by_channel[channel_id] = await load_channel_history(message.channel, message.id)
 
-    history = channel_history[channel_id]
-    history.append({"role": "user", "content": user_entry})
+    msgs = history_by_channel[channel_id]
+    msgs.append({"role": "user", "content": entry})
+    if len(msgs) > 11:
+        msgs[:] = [msgs[0]] + msgs[-10:]
 
-    if len(history) > 11:
-        history[:] = [history[0]] + history[-10:]
-
-    _, _, max_tokens = STYLE_PRESETS.get(current_style_key, STYLE_PRESETS["default"])
+    _, _, max_tokens = STYLES.get(current_style, STYLES["default"])
 
     async with message.channel.typing():
         try:
-            request_kwargs = {
+            kwargs = {
                 "model": LLM_MODEL,
-                "messages": history,
+                "messages": msgs,
                 "max_completion_tokens": max_tokens,
             }
             if any(tag in LLM_MODEL for tag in ("gpt-oss", "o1", "o3", "o4")):
-                request_kwargs["reasoning_effort"] = "low"
+                kwargs["reasoning_effort"] = "low"
 
-            response = await ai_client.chat.completions.create(**request_kwargs)
-            reply = response.choices[0].message.content or "I'm sorry, I didn't get that. Can you say that again?"
-            history.append({"role": "assistant", "content": reply})
+            resp = await client.chat.completions.create(**kwargs)
+            reply = resp.choices[0].message.content or "I'm sorry, I didn't get that. Can you say that again?"
+            msgs.append({"role": "assistant", "content": reply})
 
             for i in range(0, len(reply), 2000):
                 await message.reply(reply[i : i + 2000])
-
         except Exception as e:
             await message.reply(f"I encountered an error: `{e}`")
 
