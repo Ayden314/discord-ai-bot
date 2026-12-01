@@ -1,4 +1,4 @@
 @echo off
-cd /d "C:\Users\Ayden\Desktop\rin"
-"C:\Users\Ayden\Desktop\rin\venv\Scripts\python.exe" "C:\Users\Ayden\Desktop\rin\bot.py"
+cd /d "%~dp0"
+venv\Scripts\python.exe bot.py
 pause
