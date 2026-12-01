@@ -26,7 +26,9 @@ STYLE_PRESETS: dict[str, tuple[str, str, int]] = {
     "custom": ("Custom", "", 1024),  # Uses [RESPONSE STYLE] from persona.txt as-is
 }
 
-current_style_key = "default"
+env_style = os.getenv("RESPONSE_STYLE", "default").lower()
+current_style_key = env_style if env_style in STYLE_PRESETS else "default"
+
 channel_history: dict[int, list[dict]] = {}
 cleared_channels: set[int] = set()
 
@@ -52,6 +54,19 @@ def load_system_prompt(style_key: str = "default") -> str:
         "honestly say you don't have that context—never guess, make up details, or use bracketed placeholders."
     )
     return base + style_block + guardrail
+
+
+def apply_style(style_key: str) -> str:
+    """Update the active style preset and refresh system prompts across all cached channels."""
+    global current_style_key
+    current_style_key = style_key
+    new_prompt = load_system_prompt(current_style_key)
+
+    for history in channel_history.values():
+        if history and history[0]["role"] == "system":
+            history[0]["content"] = new_prompt
+
+    return STYLE_PRESETS[current_style_key][0]
 
 
 class AIBot(discord.Client):
@@ -82,24 +97,16 @@ bot = AIBot()
     ]
 )
 async def style_command(interaction: discord.Interaction, preset: app_commands.Choice[str]):
-    global current_style_key
-    current_style_key = preset.value
-    new_prompt = load_system_prompt(current_style_key)
-
-    # Update active system prompt across all cached channels immediately
-    for history in channel_history.values():
-        if history and history[0]["role"] == "system":
-            history[0]["content"] = new_prompt
-
-    await interaction.response.send_message(f"Response style switched to **{preset.name}**.", ephemeral=True)
+    label = apply_style(preset.value)
+    await interaction.response.send_message(f"Response style switched to **{label}**.", ephemeral=True)
 
 
-@bot.tree.command(name="clank", description="Clear conversation history in this channel and reload persona.txt")
+@bot.tree.command(name="clank", description="Clank the bot to wipe channel memory and reload persona.txt")
 async def clank_command(interaction: discord.Interaction):
     channel_id = interaction.channel_id
     channel_history.pop(channel_id, None)
     cleared_channels.add(channel_id)
-    await interaction.response.send_message("Conversation history cleared and persona reloaded.", ephemeral=True)
+    await interaction.response.send_message("*Clank!* Memory wiped and persona reloaded.", ephemeral=True)
 
 
 async def get_replied_message(message: discord.Message) -> discord.Message | None:
@@ -143,12 +150,34 @@ async def build_initial_history(channel: discord.abc.Messageable, current_msg_id
 
 @bot.event
 async def on_ready():
-    print(f"Logged in as {bot.user} (ID: {bot.user.id})")
+    print(f"Logged in as {bot.user} (ID: {bot.user.id}) | Style: {current_style_key}")
 
 
 @bot.event
 async def on_message(message: discord.Message):
     if message.author == bot.user:
+        return
+
+    raw_lower = message.content.strip().lower()
+
+    # Chat fallback command: !style <preset>
+    if raw_lower.startswith("!style"):
+        parts = message.content.strip().split(maxsplit=1)
+        if len(parts) < 2 or parts[1].lower() not in STYLE_PRESETS:
+            options = ", ".join(f"`{k}`" for k in STYLE_PRESETS)
+            await message.reply(f"Current style: `{current_style_key}`\nAvailable styles: {options}")
+            return
+
+        label = apply_style(parts[1].lower())
+        await message.reply(f"Response style switched to **{label}**.")
+        return
+
+    # Chat fallback command: !clank
+    if raw_lower == "!clank":
+        channel_id = message.channel.id
+        channel_history.pop(channel_id, None)
+        cleared_channels.add(channel_id)
+        await message.reply("*Clank!* Memory wiped and persona reloaded.")
         return
 
     is_dm = isinstance(message.channel, discord.DMChannel)
