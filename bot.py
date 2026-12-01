@@ -10,7 +10,7 @@ load_dotenv()
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 LLM_API_KEY = os.getenv("LLM_API_KEY")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
-LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+LLM_MODEL = os.getenv("LLM_MODEL", "llama-3.3-70b-versatile")
 ENV_BOT_NAME = os.getenv("BOT_NAME", "").strip()
 
 STATE_FILE = "state.json"
@@ -181,7 +181,7 @@ async def load_channel_history(channel: discord.abc.Messageable, skip_msg_id: in
 @bot.event
 async def on_ready():
     status = f"on ({bot_name})" if (name_trigger_on and bot_name) else "off"
-    print(f"Logged in as {bot.user} (ID: {bot.user.id}) | Style: {current_style} | Name trigger: {status}")
+    print(f"Logged in as {bot.user} (ID: {bot.user.id}) | Model: {LLM_MODEL} | Style: {current_style} | Name trigger: {status}")
 
 
 @bot.event
@@ -192,6 +192,21 @@ async def on_message(message: discord.Message):
         return
 
     lower = message.content.strip().lower()
+
+    if lower == "!cmds":
+        await message.reply(
+            "**Available Commands:**\n"
+            "`!cmds` — Show this command list\n"
+            "`!model` — Show the active LLM model\n"
+            "`!style` — View or change the response style (`!style <preset>`)\n"
+            "`!nameresponse` — Toggle responding when the character's name is mentioned (`on` / `off`)\n"
+            "`!clank` — Wipe channel memory and reload `persona.txt`"
+        )
+        return
+
+    if lower == "!model":
+        await message.reply(f"Current model: `{LLM_MODEL}`")
+        return
 
     if lower.startswith("!style"):
         parts = message.content.strip().split(maxsplit=1)
