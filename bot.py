@@ -24,7 +24,7 @@ STYLE_PRESETS: dict[str, tuple[str, str, int]] = {
     "intelligent": ("Intelligent", "Be clear, sharp, and well-reasoned while staying in character.", 1536),
     "balanced": ("Balanced", "Balance casual conversation with clear, helpful detail.", 1024),
     "unrestricted": ("Unrestricted", "Respond naturally without extra length or formatting restrictions.", 2048),
-    "custom": ("Custom", "", 1024),  # Uses [RESPONSE STYLE] from persona.txt as-is
+    "custom": ("Custom", "", 1024),
 }
 
 STATE_FILE = "state.json"
@@ -184,7 +184,6 @@ async def on_message(message: discord.Message):
 
     raw_lower = message.content.strip().lower()
 
-    # Chat fallback command: !style <preset>
     if raw_lower.startswith("!style"):
         parts = message.content.strip().split(maxsplit=1)
         if len(parts) < 2 or parts[1].lower() not in STYLE_PRESETS:
@@ -196,8 +195,62 @@ async def on_message(message: discord.Message):
         await message.reply(f"Response style switched to **{label}**.")
         return
 
-    # Chat fallback command: !clank
     if raw_lower == "!clank":
         channel_id = message.channel.id
         channel_history.pop(channel_id, None)
         cleared_channels.add(channel_id)
+        await message.reply("*Clank!* Memory wiped and persona reloaded.")
+        return
+
+    is_dm = isinstance(message.channel, discord.DMChannel)
+    is_mentioned = bot.user in message.mentions
+    replied_msg = await get_replied_message(message)
+    is_reply_to_bot = replied_msg is not None and replied_msg.author == bot.user
+
+    if not (is_dm or is_mentioned or is_reply_to_bot):
+        return
+
+    clean_text = message.content.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "").strip()
+    if not clean_text:
+        clean_text = "Hello!"
+
+    if replied_msg and replied_msg.content:
+        quoted = replied_msg.content.strip()[:300]
+        user_entry = f'{message.author.display_name} (replying to "{quoted}"): {clean_text}'
+    else:
+        user_entry = f"{message.author.display_name}: {clean_text}"
+
+    channel_id = message.channel.id
+    if channel_id not in channel_history:
+        channel_history[channel_id] = await build_initial_history(message.channel, message.id)
+
+    history = channel_history[channel_id]
+    history.append({"role": "user", "content": user_entry})
+
+    if len(history) > 11:
+        history[:] = [history[0]] + history[-10:]
+
+    _, _, max_tokens = STYLE_PRESETS.get(current_style_key, STYLE_PRESETS["default"])
+
+    async with message.channel.typing():
+        try:
+            request_kwargs = {
+                "model": LLM_MODEL,
+                "messages": history,
+                "max_completion_tokens": max_tokens,
+            }
+            if any(tag in LLM_MODEL for tag in ("gpt-oss", "o1", "o3", "o4")):
+                request_kwargs["reasoning_effort"] = "low"
+
+            response = await ai_client.chat.completions.create(**request_kwargs)
+            reply = response.choices[0].message.content or "I'm sorry, I didn't get that. Can you say that again?"
+            history.append({"role": "assistant", "content": reply})
+
+            for i in range(0, len(reply), 2000):
+                await message.reply(reply[i : i + 2000])
+
+        except Exception as e:
+            await message.reply(f"I encountered an error: `{e}`")
+
+
+bot.run(DISCORD_TOKEN)
