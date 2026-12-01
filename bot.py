@@ -94,8 +94,8 @@ async def style_command(interaction: discord.Interaction, preset: app_commands.C
     await interaction.response.send_message(f"Response style switched to **{preset.name}**.", ephemeral=True)
 
 
-@bot.tree.command(name="reset", description="Clear conversation history in this channel and reload persona.txt")
-async def reset_command(interaction: discord.Interaction):
+@bot.tree.command(name="clank", description="Clear conversation history in this channel and reload persona.txt")
+async def clank_command(interaction: discord.Interaction):
     channel_id = interaction.channel_id
     channel_history.pop(channel_id, None)
     cleared_channels.add(channel_id)
