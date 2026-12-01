@@ -14,13 +14,29 @@ ai_client = AsyncOpenAI(
     base_url=LLM_BASE_URL,
 )
 
-SYSTEM_PROMPT = (
-    "You are a polite, helpful AI assistant. "  # Tone and Personality
-    "Keep responses concise, friendly, and natural. "
-    "If you do not see the context or details someone is referring to in the conversation history, "
-    "honestly say you don't have that context—never guess, make up details, or use bracketed placeholders."
-)
 
+def load_system_prompt() -> str:
+    """Load the character sheet from persona.txt (or persona.example.txt as fallback)."""
+    persona_file = "persona.txt" if os.path.exists("persona.txt") else "persona.example.txt"
+    if not os.path.exists(persona_file):
+        return (
+            "You are a polite, helpful AI assistant. "
+            "If you do not see the context or details someone is referring to in the conversation history, "
+            "honestly say you don't have that context—never guess, make up details, or use bracketed placeholders."
+        )
+
+    with open(persona_file, "r", encoding="utf-8") as f:
+        sheet = f.read().strip()
+
+    return (
+        f"You are roleplaying the character defined below. Stay consistently in character without breaking the fourth wall.\n\n"
+        f"{sheet}\n\n"
+        "If you do not see the context or details someone is referring to in the conversation history, "
+        "honestly say you don't have that context—never guess, make up details, or use bracketed placeholders."
+    )
+
+
+SYSTEM_PROMPT = load_system_prompt()
 channel_history: dict[int, list[dict]] = {}
 
 intents = discord.Intents.default()
