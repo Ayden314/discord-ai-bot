@@ -5,3 +5,4 @@ build/
 dist/
 *.spec
 persona.txt
+state.json
