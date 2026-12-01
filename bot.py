@@ -70,9 +70,13 @@ def get_bot_name() -> str:
     if path:
         try:
             with open(path, "r", encoding="utf-8") as f:
-                content = f.read()
-            for line in content.splitlines():
-                clean = line.strip().lstrip("#").strip()
+                lines = [ln.strip() for ln in f.read().splitlines()]
+            for i, line in enumerate(lines):
+                if re.fullmatch(r"\[name\]", line, re.IGNORECASE):
+                    for next_line in lines[i + 1 :]:
+                        if next_line and not next_line.startswith("["):
+                            return next_line.strip(" .!?\"'")
+                clean = line.lstrip("#").strip()
                 m = re.match(r"^\*{0,2}name\*{0,2}\s*:\s*(.+)$", clean, re.IGNORECASE)
                 if m:
                     name = m.group(1).strip().strip("*").split(",")[0].split("(")[0].strip(" .!?\"'")
