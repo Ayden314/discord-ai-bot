@@ -1,5 +1,6 @@
 import os
 import discord
+from discord import app_commands
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
@@ -14,34 +15,91 @@ ai_client = AsyncOpenAI(
     base_url=LLM_BASE_URL,
 )
 
+STYLE_PRESETS: dict[str, tuple[str, str, int]] = {
+    "default": ("Default", "Keep replies natural and moderately concise.", 1024),
+    "human": ("Human", "Write like a real person texting in Discord—natural, casual, no stiff AI phrasing.", 1024),
+    "short_creative": ("Short creative", "Keep replies brief and punchy while staying expressive and imaginative.", 512),
+    "long_creative": ("Long creative", "Give vivid, detailed, multi-paragraph responses when the moment calls for it.", 2048),
+    "intelligent": ("Intelligent", "Be clear, sharp, and well-reasoned while staying in character.", 1536),
+    "balanced": ("Balanced", "Balance casual conversation with clear, helpful detail.", 1024),
+    "unrestricted": ("Unrestricted", "Respond naturally without extra length or formatting restrictions.", 2048),
+    "custom": ("Custom", "", 1024),  # Uses [RESPONSE STYLE] from persona.txt as-is
+}
 
-def load_system_prompt() -> str:
-    """Load the character sheet from persona.txt (or persona.example.txt as fallback)."""
+current_style_key = "default"
+channel_history: dict[int, list[dict]] = {}
+cleared_channels: set[int] = set()
+
+
+def load_system_prompt(style_key: str = "default") -> str:
+    """Build the system prompt from persona.txt (or persona.example.txt) + active style preset."""
     persona_file = "persona.txt" if os.path.exists("persona.txt") else "persona.example.txt"
-    if not os.path.exists(persona_file):
-        return (
-            "You are a polite, helpful AI assistant. "
-            "If you do not see the context or details someone is referring to in the conversation history, "
-            "honestly say you don't have that context—never guess, make up details, or use bracketed placeholders."
+    if os.path.exists(persona_file):
+        with open(persona_file, "r", encoding="utf-8") as f:
+            sheet = f.read().strip()
+        base = (
+            "You are roleplaying the character defined below. Stay consistently in character without breaking the fourth wall.\n\n"
+            f"{sheet}"
         )
+    else:
+        base = "You are a polite, helpful AI assistant."
 
-    with open(persona_file, "r", encoding="utf-8") as f:
-        sheet = f.read().strip()
+    _, style_instruction, _ = STYLE_PRESETS.get(style_key, STYLE_PRESETS["default"])
+    style_block = f"\n\nActive Response Style Override: {style_instruction}" if style_instruction else ""
 
-    return (
-        f"You are roleplaying the character defined below. Stay consistently in character without breaking the fourth wall.\n\n"
-        f"{sheet}\n\n"
-        "If you do not see the context or details someone is referring to in the conversation history, "
+    guardrail = (
+        "\n\nIf you do not see the context or details someone is referring to in the conversation history, "
         "honestly say you don't have that context—never guess, make up details, or use bracketed placeholders."
     )
+    return base + style_block + guardrail
 
 
-SYSTEM_PROMPT = load_system_prompt()
-channel_history: dict[int, list[dict]] = {}
+class AIBot(discord.Client):
+    def __init__(self):
+        intents = discord.Intents.default()
+        intents.message_content = True
+        super().__init__(intents=intents)
+        self.tree = app_commands.CommandTree(self)
 
-intents = discord.Intents.default()
-intents.message_content = True
-bot = discord.Client(intents=intents)
+    async def setup_hook(self):
+        await self.tree.sync()
+
+
+bot = AIBot()
+
+
+@bot.tree.command(name="style", description="Switch the bot's response style preset")
+@app_commands.choices(
+    preset=[
+        app_commands.Choice(name="Default", value="default"),
+        app_commands.Choice(name="Human", value="human"),
+        app_commands.Choice(name="Short creative", value="short_creative"),
+        app_commands.Choice(name="Long creative", value="long_creative"),
+        app_commands.Choice(name="Intelligent", value="intelligent"),
+        app_commands.Choice(name="Balanced", value="balanced"),
+        app_commands.Choice(name="Unrestricted", value="unrestricted"),
+        app_commands.Choice(name="Custom (uses persona.txt)", value="custom"),
+    ]
+)
+async def style_command(interaction: discord.Interaction, preset: app_commands.Choice[str]):
+    global current_style_key
+    current_style_key = preset.value
+    new_prompt = load_system_prompt(current_style_key)
+
+    # Update active system prompt across all cached channels immediately
+    for history in channel_history.values():
+        if history and history[0]["role"] == "system":
+            history[0]["content"] = new_prompt
+
+    await interaction.response.send_message(f"Response style switched to **{preset.name}**.", ephemeral=True)
+
+
+@bot.tree.command(name="reset", description="Clear conversation history in this channel and reload persona.txt")
+async def reset_command(interaction: discord.Interaction):
+    channel_id = interaction.channel_id
+    channel_history.pop(channel_id, None)
+    cleared_channels.add(channel_id)
+    await interaction.response.send_message("Conversation history cleared and persona reloaded.", ephemeral=True)
 
 
 async def get_replied_message(message: discord.Message) -> discord.Message | None:
@@ -58,7 +116,11 @@ async def get_replied_message(message: discord.Message) -> discord.Message | Non
 
 async def build_initial_history(channel: discord.abc.Messageable, current_msg_id: int) -> list[dict]:
     """Backfill the last 10 messages from Discord if this channel isn't cached in RAM yet."""
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages = [{"role": "system", "content": load_system_prompt(current_style_key)}]
+    if channel.id in cleared_channels:
+        cleared_channels.discard(channel.id)
+        return messages
+
     past_msgs = []
     try:
         async for msg in channel.history(limit=11):
@@ -117,12 +179,14 @@ async def on_message(message: discord.Message):
     if len(history) > 11:
         history[:] = [history[0]] + history[-10:]
 
+    _, _, max_tokens = STYLE_PRESETS.get(current_style_key, STYLE_PRESETS["default"])
+
     async with message.channel.typing():
         try:
             request_kwargs = {
                 "model": LLM_MODEL,
                 "messages": history,
-                "max_completion_tokens": 1024,
+                "max_completion_tokens": max_tokens,
             }
             if any(tag in LLM_MODEL for tag in ("gpt-oss", "o1", "o3", "o4")):
                 request_kwargs["reasoning_effort"] = "low"
