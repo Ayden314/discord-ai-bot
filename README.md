@@ -1,4 +1,4 @@
-# d_Bot
+# Ai discord bot
 
 A Discord AI bot built with `discord.py` and the OpenAI Python SDK (`AsyncOpenAI`).
 
