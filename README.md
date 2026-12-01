@@ -1,23 +1,27 @@
-# Ai discord bot
+# Discord AI Persona Bot
 
-A Discord AI bot built with `discord.py` and the OpenAI Python SDK (`AsyncOpenAI`).
+A lightweight Discord bot powered by `discord.py` and OpenAI-compatible chat completions (defaulting to Groq). It roleplays a custom character defined in `persona.txt`, tracks recent channel context, resolves user `@mentions`, and saves runtime settings across restarts.
 
 ## Features
-- Replies when `@mentioned` in a server, replied to directly, or messaged in DMs
-- Tracks exact reply chains by passing the quoted parent message into context
-- Keeps rolling per-channel conversation history (last 10 messages) and auto-loads recent chat on restart
-- Customizable character sheet via a plain-text `persona.txt` file (see `persona.example.txt`)
-- Built-in `!style` command to switch response presets on the fly (automatically persisted across restarts via `state.json`)
-- Built-in `!clank` command to clear channel history and reload `persona.txt`
-- Works with Groq by default or any OpenAI-compatible API via `.env`
-- Splits responses over Discord's 2,000-character limit automatically
 
-## Quick Config (`.env`)
-```env
-DISCORD_TOKEN=your_discord_bot_token
-LLM_API_KEY=your_api_key
+- **Custom Persona (`persona.txt`):** Loads your character sheet at startup and parses the character's name automatically from a `[NAME]` block or `Name:` line (falling back to `BOT_NAME` in `.env`).
+- **Flexible Triggers:** Responds to Direct Messages, `@mentions`, direct replies to the bot's messages, and case-insensitive mentions of the character's name when name-response is enabled.
+- **Persistent Settings (`state.json`):** Remembers the active response style and name-response toggle across restarts.
+- **Per-Channel Memory:** Keeps a rolling 10-message context window per channel, resolves `@user` mentions into display names, and includes quoted reply context.
 
-# Optional
-LLM_BASE_URL=[https://api.groq.com/openai/v1](https://api.groq.com/openai/v1)
-LLM_MODEL=openai/gpt-oss-120b
-RESPONSE_STYLE=default
+## Commands
+
+| Command | Description |
+| :--- | :--- |
+| `!style` | Show the current response style and list all available presets. |
+| `!style <preset>` | Switch to a style preset (`default`, `human`, `short_creative`, `long_creative`, `intelligent`, `balanced`, `unrestricted`, `custom`). |
+| `!nameresponse` | Toggle responding when the character's name is mentioned in chat (`on` / `off` also supported). |
+| `!clank` | Wipe the current channel's conversation memory and reload `persona.txt`. |
+
+## Setup
+
+1. **Install dependencies:**
+   ```bash
+   python -m venv venv
+   venv\Scripts\activate
+   pip install -r requirements.txt
