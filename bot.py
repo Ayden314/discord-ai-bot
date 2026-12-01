@@ -16,7 +16,9 @@ ai_client = AsyncOpenAI(
 
 SYSTEM_PROMPT = (
     "You are a polite, helpful AI assistant. "  # Tone and Personality
-    "Keep responses concise, friendly, and natural."
+    "Keep responses concise, friendly, and natural. "
+    "If you do not see the context or details someone is referring to in the conversation history, "
+    "honestly say you don't have that context—never guess, make up details, or use bracketed placeholders."
 )
 
 channel_history: dict[int, list[dict]] = {}
@@ -24,6 +26,41 @@ channel_history: dict[int, list[dict]] = {}
 intents = discord.Intents.default()
 intents.message_content = True
 bot = discord.Client(intents=intents)
+
+
+async def get_replied_message(message: discord.Message) -> discord.Message | None:
+    """Resolve the parent message if the user used Discord's Reply feature."""
+    if not message.reference or not message.reference.message_id:
+        return None
+    if isinstance(message.reference.resolved, discord.Message):
+        return message.reference.resolved
+    try:
+        return await message.channel.fetch_message(message.reference.message_id)
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        return None
+
+
+async def build_initial_history(channel: discord.abc.Messageable, current_msg_id: int) -> list[dict]:
+    """Backfill the last 10 messages from Discord if this channel isn't cached in RAM yet."""
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    past_msgs = []
+    try:
+        async for msg in channel.history(limit=11):
+            if msg.id == current_msg_id or not msg.content:
+                continue
+            past_msgs.append(msg)
+    except (discord.Forbidden, discord.HTTPException):
+        return messages
+
+    for msg in reversed(past_msgs[-10:]):
+        if msg.author == bot.user:
+            messages.append({"role": "assistant", "content": msg.content})
+        else:
+            cleaned = msg.content.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "").strip()
+            if cleaned:
+                messages.append({"role": "user", "content": f"{msg.author.display_name}: {cleaned}"})
+
+    return messages
 
 
 @bot.event
@@ -37,16 +74,29 @@ async def on_message(message: discord.Message):
         return
 
     is_dm = isinstance(message.channel, discord.DMChannel)
-    if not (is_dm or bot.user in message.mentions):
+    is_mentioned = bot.user in message.mentions
+    replied_msg = await get_replied_message(message)
+    is_reply_to_bot = replied_msg is not None and replied_msg.author == bot.user
+
+    if not (is_dm or is_mentioned or is_reply_to_bot):
         return
 
-    clean_text = message.content.replace(f"<@{bot.user.id}>", "").strip()
+    clean_text = message.content.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "").strip()
     if not clean_text:
         clean_text = "Hello!"
 
+    if replied_msg and replied_msg.content:
+        quoted = replied_msg.content.strip()[:300]
+        user_entry = f'{message.author.display_name} (replying to "{quoted}"): {clean_text}'
+    else:
+        user_entry = f"{message.author.display_name}: {clean_text}"
+
     channel_id = message.channel.id
-    history = channel_history.setdefault(channel_id, [{"role": "system", "content": SYSTEM_PROMPT}])
-    history.append({"role": "user", "content": f"{message.author.display_name}: {clean_text}"})
+    if channel_id not in channel_history:
+        channel_history[channel_id] = await build_initial_history(message.channel, message.id)
+
+    history = channel_history[channel_id]
+    history.append({"role": "user", "content": user_entry})
 
     if len(history) > 11:
         history[:] = [history[0]] + history[-10:]
