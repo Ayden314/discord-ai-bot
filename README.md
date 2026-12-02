@@ -14,14 +14,14 @@ An asynchronous Discord companion bot built with `discord.py` and OpenAI-compati
 
 | Command | Description |
 | :--- | :--- |
-| `!cmds` | List all available bot commands. |
-| `!model` | Show the currently active LLM model. |
-| `!style` | Show the current response style and list all available presets. |
-| `!style <preset>` | Switch to a style preset (`default`, `human`, `short_creative`, `long_creative`, `intelligent`, `balanced`, `unrestricted`, `custom`). |
-| `!nameresponse` | Toggle responding when the character's name is mentioned in chat (`on` / `off` also supported). |
-| `!people` | Display tracked server members and auto-learned profile notes. |
-| `!clank` | Wipe the current channel's conversation memory and reload `persona.txt` & `users.json`. |
-| `!off` | Gracefully shut down the bot process (server administrators and configured `OWNER_ID` only). |
+| `!cmds` | Lists all available bot commands. |
+| `!model` | Shows the currently active LLM model. |
+| `!style` | Shows the current response style and list all available presets. |
+| `!style <preset>` | Switches to a style preset (`default`, `human`, `short_creative`, `long_creative`, `intelligent`, `balanced`, `unrestricted`, `custom`). |
+| `!nameresponse` | Toggles responding when the character's name is mentioned in chat (`on` / `off` also supported). |
+| `!people` | Displays tracked server members and auto-learned profile notes. |
+| `!clank` | Wipes the current channel's conversation memory and reload `persona.txt` & `users.json`. |
+| `!off` | shuts down the bot process (server administrators and configured `OWNER_ID` only). |
 
 ## Setup
 
